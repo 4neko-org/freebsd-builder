@@ -79,6 +79,12 @@ variable "SECONDARY_USER" {
   description = "The name for the secondary user"
 }
 
+variable "FREYASHELL_GIT_TAG" {
+  default = "0.2-staging1"
+  type = string
+  description = "The tag of the freyashell"
+}
+
 variable "headless" {
   default = false
   description = "When this value is set to `true`, the machine will start without a console"
@@ -209,6 +215,7 @@ build {
     execute_command = "chmod +x {{ .Path }}; env {{ .Vars }} {{ .Path }}"
     environment_vars = [
       "SECONDARY_USER=${var.SECONDARY_USER}",
+      "FREYASHELL_GIT_TAG=${var.FREYASHELL_GIT_TAG}",
       "OS_VERSION=${var.os_version}",
       "PKG_SITE_ARCHITECTURE=${var.pkg_site_architecture}"
     ]
@@ -218,7 +225,8 @@ build {
     script = "resources/custom.sh"
     execute_command = "chmod +x {{ .Path }}; env {{ .Vars }} {{ .Path }}"
     environment_vars = [
-      "SECONDARY_USER=${var.SECONDARY_USER}"
+      "SECONDARY_USER=${var.SECONDARY_USER}",
+      "FREYASHELL_GIT_TAG=${var.FREYASHELL_GIT_TAG}",
     ]
   }
 

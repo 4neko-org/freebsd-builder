@@ -4,6 +4,7 @@
 # OS_VERSION: the version of FreeBSD
 # SECONDARY_USER: the username of the secondary user to create
 # PKG_SITE_ARCHITECTURE: the name of the architecture used by the pkg site: http://pkg.freebsd.org
+# FREYASHELL_GIT_TAG: a git tag for the freyashell version
 
 set -exu
 
@@ -71,10 +72,14 @@ rustc_v=\$(su $SECONDARY_USER -c "/home/$SECONDARY_USER/.cargo/bin/rustc -V | cu
 rustcb_v=\$(su $SECONDARY_USER -c "/home/$SECONDARY_USER/.cargo/bin/rustc +beta --version" | cut -w -f2)
 rustcn_v=\$(su $SECONDARY_USER -c "/home/$SECONDARY_USER/.cargo/bin/rustc +nightly --version" | cut -w -f2)
 rusta_v=\$(su $SECONDARY_USER -c "/home/$SECONDARY_USER/.cargo/bin/rust-analyzer -V | cut -w -f2-")
+rustab_v=\$(su $SECONDARY_USER -c "/home/$SECONDARY_USER/.cargo/bin/rust-analyzer +beta -V | cut -w -f2-")
+rustan_v=\$(su $SECONDARY_USER -c "/home/$SECONDARY_USER/.cargo/bin/rust-analyzer +nightly -V | cut -w -f2-")
 echo "FREYA>RUSTC>\${rustc_v}"
 echo "FREYA>RUSTC>\${rustcb_v}"
 echo "FREYA>RUSTC>\${rustcn_v}"
 echo "FREYA>RUSTANALYZER>\${rusta_v}"
+echo "FREYA>RUSTANALYZER>\${rustab_v}"
+echo "FREYA>RUSTANALYZER>\${rustan_v}"
 echo "FREYA>BOOTREADY"
 
 EOF
@@ -108,6 +113,11 @@ setup_rust_rustup(){
   su $SECONDARY_USER -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" rustup toolchain install nightly"
   su $SECONDARY_USER -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" rustup toolchain install beta"
   su $SECONDARY_USER -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" rustup component add rust-analyzer"
+  su $SECONDARY_USER -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" rustup +beta component add rust-analyzer"
+  su $SECONDARY_USER -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" rustup +nightly component add rust-analyzer"
+  su $SECONDARY_USER -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" rustup +stable component add rust-src"
+  su $SECONDARY_USER -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" rustup +beta component add rust-src"
+  su $SECONDARY_USER -c "PATH=\"\$HOME/.cargo/bin:\$PATH\" rustup +nightly component add rust-src"
 }
 
 configure_boot_scripts() {
@@ -157,10 +167,29 @@ mount_freya_disk() {
 
   if [ -n "\$disk" ]; then
     disk="/dev/\$disk"
-    newfs -U -L storage "\${disk}"
-    mount "\${disk}a" "/home/$SECONDARY_USER/storage"
+
+    if ! gpart show \$disk | grep -q "freebsd-ufs"; then
+      echo "re-creating \${disk} GPT and freebsd-ufs"
+      gpart destroy -F \$disk
+      gpart create -s GPT "\${disk}"
+      gpart add -t freebsd-ufs -l storage "\${disk}"
+    fi
+    newfs -U -L storage "\${disk}p1"
+    mount "\${disk}p1" "/home/$SECONDARY_USER/storage"
+
+  # check if mount was successfull, if not try to destroy and create again
+    if [ "$?" -ne 0 ]; then
+      # try to destroy geom
+      echo "mounting was not successfull! re-creating \${disk} GPT and freebsd-ufs"
+      gpart destroy -F \$disk
+      gpart create -s GPT "\${disk}"
+      gpart add -t freebsd-ufs -l storage "\${disk}"
+      newfs -U -L storage "\${disk}p1"
+      mount "\${disk}p1" "/home/$SECONDARY_USER/storage"
+    fi
+
     cp -r /home/$SECONDARY_USER/.cargo /home/$SECONDARY_USER/storage/.cargo
-    chown "$SECONDARY_USER:$SECONDARY_USER" "/home/$SECONDARY_USER/storage"
+    chown -R "$SECONDARY_USER:$SECONDARY_USER" "/home/$SECONDARY_USER/storage"
   fi
 }
 
@@ -169,10 +198,24 @@ format_swap() {
   
   if [ -n "\$disk" ]; then
     disk="/dev/\$disk"
-    gpart destroy -F \$disk 
-    gpart create -s GPT \$disk 
-    gpart add -t freebsd-swap -l swap0 \$disk
+
+    if ! gpart show \$disk | grep -q "freebsd-swap"; then
+      echo "re-creating \${disk} GPT and freebsd-swap"
+      gpart destroy -F \$disk 
+      gpart create -s GPT \$disk 
+      gpart add -t freebsd-swap -l swap0 \$disk
+    fi
+  
     swapon \${disk}p1
+
+  # check if mount was successfull, if not try to destroy and create again
+    if [ "$?" -ne 0 ]; then
+      echo "swapon failed on \${disk} re-creating GPT and freebsd-swap"
+      gpart destroy -F \$disk 
+      gpart create -s GPT \$disk 
+      gpart add -t freebsd-swap -l swap0 \$disk
+      swapon \${disk}p1
+    fi
   fi
 }
 
@@ -231,6 +274,20 @@ value = "\${HOMEDIR}/bin:/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/loca
 [[envs]]
 key = "FREYA_DEFAULT_TOOLCHAIN"
 value = "stable-x86_64-unknown-freebsd"
+
+# Syslog for the FREYA_SHELL
+[[envs]]
+key = "SYSLOG_LOGGER_DST_URI_FREYA_SHELL"
+value = "local#"
+
+[[envs]]
+key = "SYSLOG_LOGGER_LOG_FACILITY_FREYA_SHELL"
+value = "LOG_DAEMON"
+
+[[envs]]
+key = "SYSLOG_LOGGER_LOG_IDENTITY_FREYA_SHELL"
+value = "freyashell"
+
 EOF
 
   chown "$permissions" "$work_directory/env.toml"
@@ -242,7 +299,7 @@ setup_freyashell() {
   PATH=\"\$HOME/.cargo/bin:\$PATH\"
   
   cd /home/$SECONDARY_USER
-  git clone --depth 1 --branch v0.1.20 https://codeberg.org/4neko/freya.git
+  git clone --depth 1 --branch $FREYASHELL_GIT_TAG  https://codeberg.org/4neko/freya.git
   cd ./freya
   cargo build --bin freyashell --release
   "
@@ -275,6 +332,12 @@ configure_fstab() {
   mkdir -p "/mnt/resources"
 }
 
+configure_hosts(){
+  echo "configuring /etc/hosts"
+
+  echo "10.0.2.2 freyacache" >> /etc/hosts
+}
+
 hardening_sysctl(){
  # if needed
 }
@@ -291,4 +354,5 @@ setup_freya_home_directory
 setup_freyashell
 configure_tmpfs
 configure_fstab
+configure_hosts
 hardening_sysctl
